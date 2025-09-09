@@ -1,0 +1,56 @@
+## Run this on DC
+
+# Remove existing svc_iis user account if it exists
+Get-ADUser -Filter {SamAccountName -eq "svc_iis"} | Remove-ADUser -Confirm:$false
+
+# Create new vulnerable serc=vice account with weak security settings
+New-ADUser `
+        -Name "svc_iis" `
+        -SamAccountName "svc_iis" `
+        -DisplayName "IIS Sevice Account (Vulnerable)" `
+        -AccountPassword (ConvertTo-SecureString "I1sP@ss2025!" -AsPlainText -Force) `
+        -Enabled $true `
+        -PasswordNeverExpires $true `
+        -CannotChangePassword $true
+
+# Register Service Principal Nmae (SPN) for HTTP Service
+setspn -S "HTTP/webapp.learnitlessons.com" "svc_iis"
+
+# Add service account to Domain Users group
+Add-ADGroupMember -Identity "Domain Users" -Members "svc_iis" -ErrorAction SilentlyContinue
+
+# List all SPNs registed to the service account
+setspn -L svc_iis
+
+# Display password policy settings for the service account
+Get-ADUser svc_iis -Properties PasswordLastSet, PasswordNeverExpires, CannotChangePassword | fl Name, Password*, Enabled
+
+# Enable audit policy settings for the service account
+auditpol /set /subcategory:"User Account Management","Security Group Management","Logoff","Logon" /success:enable /failure:enable
+
+# Display current audit policy settings
+auditpol /get /category:*
+
+# Request Kerberos ticket for the service account (for testing)
+Add-Type -AssemblyName System.IdentityModel
+New-Object System.IdentityModel.Tokens.KerberosRequestorSecurityToken -ArgumentList "svc_iis" 
+
+
+# Check for Kerberos ticket (TDS) for svc_iis sevice account
+Get-WinEvent -FilterHashtable @{LogName='Security'; ID=4769} | Where-Object {$_.Message -like "*svc_iis*"} | Select-Object TimeCreated, Id, LevelDisplayName, Message | Format-List
+
+# Update svc_iis account to use stronger AES encryption for Kerberos
+Set-ADUser svc_iis -KerberosEncryptionType AES128,AES256
+
+# Create a new Group Managed Service Account (gMSA) for IIS
+New-ADServiceAccount -Name "svc_iis_gmsa" -DNSHostName "svc_iis_gmsa.learnitlessons.com" -PrincipalsAllowedToRetrieveManagedPassword "Domain Controllers" 
+
+
+## Run on member server
+
+# Request SPN ticket (simulate attacker)
+Add-Type -AssemblyName System.IdentityModel
+New-Object System.IdentityModel.Tokens.KerberosRequestorSecurityToken -ArgumentList "svc_iis"
+
+# View tickets
+klist 
